@@ -1,0 +1,8 @@
+﻿{
+  "name": "안전경로 내비 브리핑",
+  "short_name": "안전경로",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1f77b4"
+}
