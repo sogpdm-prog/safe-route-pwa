@@ -1,529 +1,869 @@
 import io
 import math
-from datetime import datetime, timedelta
-from urllib.parse import unquote
-
-import folium
-import geopandas as gpd
-import pandas as pd
+import urllib.parse
+from datetime import datetime
 import requests
 import streamlit as st
-from gtts import gTTS
-from shapely.geometry import LineString
+import folium
 from streamlit_folium import st_folium
+from gtts import gTTS
 
-# ==============================================================================
-# [SECTION 1] 페이지 설정 및 모바일 PWA 메타태그
-# ==============================================================================
+# ---------------------------------------------------------
+# 0. 기본 페이지 설정 & 다크모드 커스텀 CSS
+# ---------------------------------------------------------
 st.set_page_config(
-    page_title="안전경로 내비 브리핑",
+    page_title="RouteGuard | 안전경로 내비 브리핑",
     page_icon="🛡️",
-    layout="wide",
+    layout="centered",
     initial_sidebar_state="collapsed",
 )
 
-st.markdown(
-    """
-    <meta name="theme-color" content="#1f77b4">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="default">
-    <meta name="apple-mobile-web-app-title" content="안전경로">
-    <link rel="manifest" href="./static/manifest.json">
-    <style>
-        .block-container { padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1200px; }
-        div[data-testid="stMetricValue"] { font-size: 1.3rem; }
-        .stButton>button { width: 100%; border-radius: 8px; font-weight: 600; }
-        div[data-testid="stPopover"] > button {
-            padding: 0.2rem 0.55rem;
-            min-height: 2rem;
-            font-size: 0.82rem;
-            border-radius: 999px;
-            white-space: nowrap;
-        }
-    </style>
-    <script>
-        if ("serviceWorker" in navigator) {
-            window.addEventListener("load", () => {
-                navigator.serviceWorker.register("./static/sw.js").catch(() => {});
-            });
-        }
-    </script>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown("""
+<style>
+    .stApp { background-color: #0b1120; color: #e2e8f0; }
+    .rg-header {
+        display: flex; align-items: center; gap: 10px;
+        margin-bottom: 12px;
+    }
+    .rg-badge {
+        background: #1e293b; color: #38bdf8; font-size: 12px;
+        padding: 2px 8px; border-radius: 6px; border: 1px solid #334155;
+    }
+    .rg-card {
+        background: #131c31; border: 1px solid #23304c;
+        border-radius: 14px; padding: 16px; margin-bottom: 14px;
+    }
+    .rg-step-bar {
+        display: flex; justify-content: space-between;
+        font-size: 12px; margin-bottom: 16px; color: #64748b;
+    }
+    .rg-step-active { color: #38bdf8; font-weight: 700; }
+    .rg-step-done { color: #22c55e; font-weight: 600; }
+    .rg-status-ok {
+        background: rgba(34,197,94,0.12); color: #4ade80;
+        border: 1px solid rgba(34,197,94,0.4);
+        padding: 8px 12px; border-radius: 8px; font-size: 13px; margin: 8px 0;
+    }
+    .rg-status-warn {
+        background: rgba(245,158,11,0.12); color: #fbbf24;
+        border: 1px solid rgba(245,158,11,0.4);
+        padding: 8px 12px; border-radius: 8px; font-size: 13px; margin: 8px 0;
+    }
+    .rg-weather-banner {
+        background: linear-gradient(90deg, rgba(14,165,233,0.16), rgba(30,41,59,0.9));
+        border: 1px solid rgba(56,189,248,0.45);
+        border-radius: 12px; padding: 12px 14px; margin-bottom: 12px;
+        display: flex; justify-content: space-between; align-items: center;
+        flex-wrap: wrap; gap: 8px; font-size: 13px;
+    }
+    .rg-weather-pill {
+        background: rgba(245,158,11,0.18); color: #fbbf24;
+        border: 1px solid rgba(245,158,11,0.45);
+        padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .rg-summary-bar {
+        background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.4);
+        color: #fde68a; border-radius: 10px; padding: 10px 12px;
+        font-size: 13px; margin: 12px 0; font-weight: 600;
+    }
+    .rg-accident-card {
+        background: #0f172a; border-left: 4px solid #dc2626;
+        padding: 12px; border-radius: 10px; margin-bottom: 10px; font-size: 13px;
+    }
+    .rg-accident-mid { border-left-color: #f59e0b; }
+    .rg-accident-low { border-left-color: #38bdf8; }
+    .rg-tag {
+        display: inline-block; padding: 2px 8px; border-radius: 999px;
+        font-size: 11px; font-weight: 600; margin-right: 6px; margin-top: 4px;
+    }
+    .rg-tag-high { background: rgba(220,38,38,0.2); color: #fca5a5; border: 1px solid rgba(220,38,38,0.45); }
+    .rg-tag-mid { background: rgba(245,158,11,0.2); color: #fcd34d; border: 1px solid rgba(245,158,11,0.45); }
+    .rg-tag-w { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.4); }
+    .rg-legend {
+        background: rgba(15, 23, 42, 0.9); border: 1px solid #334155;
+        padding: 8px 12px; border-radius: 8px; font-size: 12px;
+        display: flex; gap: 14px; margin-top: 8px; flex-wrap: wrap;
+    }
+</style>
+""", unsafe_allow_html=True)
 
-st.title("🛡️ 티맵·기상·TAAS 실시간 안전경로")
+# ---------------------------------------------------------
+# 1. 세션 상태 초기화 (보안 원칙: 키는 서버/파일에 저장 금지)
+# ---------------------------------------------------------
+defaults = {
+    "step": 1,
+    "demo_mode": False,
+    "tmap_key": "",
+    "tmap_ok": False,
+    "kma_key": "",
+    "kma_ok": False,
+    "taas_key": "",
+    "taas_ok": False,
+    "origin": {"name": "홍천군청", "lat": 37.6970, "lon": 127.8887},
+    "dest": {"name": "춘천시청", "lat": 37.8813, "lon": 127.7298},
+    "origin_candidates": [],
+    "dest_candidates": [],
+    "pin_target": "출발지",
+    "route_mode": "안전 우선 경로",
+}
+for k, v in defaults.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+# ---------------------------------------------------------
+# 2. 샘플 데이터 & 공공데이터(TAAS) 상수
+# ---------------------------------------------------------
+SAMPLE_ACCIDENTS = [
+    {
+        "지점": "학곡사거리 교차로",
+        "연도": "2025",
+        "유형": "차대보행자 (우회전)",
+        "심각도": "중상",
+        "건수": 3,
+        "위반법규": "신호위반 / 보행자 보호 의무 위반",
+        "세부내용": "야간 우회전 시 횡단보도 보행자 미발견으로 충돌 위험 높음 (중상 1건, 경상 2건)",
+        "lat": 37.8385,
+        "lon": 127.7422,
+    },
+    {
+        "지점": "춘천순환로 횡단보도",
+        "연도": "2024",
+        "유형": "차대보행자 (횡단중)",
+        "심각도": "중상",
+        "건수": 2,
+        "위반법규": "보행자 보호 의무 위반",
+        "세부내용": "보행자 무단횡단 및 야간 시야 취약 구간",
+        "lat": 37.8570,
+        "lon": 127.7340,
+    },
+    {
+        "지점": "중앙로 진입 교차로",
+        "연도": "2023",
+        "유형": "차대차 (측면충돌)",
+        "심각도": "경상",
+        "건수": 2,
+        "위반법규": "안전운전 불이행",
+        "세부내용": "우천 시 노면 미끄럼 및 급정거로 인한 추돌/측면충돌 다발",
+        "lat": 37.8732,
+        "lon": 127.7285,
+    },
+]
+
+TAAS_SIDO_GUGUN = {
+    "홍천": ("51", "51720"),
+    "춘천": ("51", "51110"),
+    "원주": ("51", "51130"),
+    "강릉": ("51", "51150"),
+    "서울": ("11", "11680"),
+}
+
+TAAS_ENDPOINTS = {
+    "일반다발": "https://apis.data.go.kr/B552061/frequentzoneLg/getRestFrequentzoneLg",
+    "결빙다발": "https://apis.data.go.kr/B552061/frequentzoneFreezing/getRestFrequentzoneFreezing",
+}
+
+# ---------------------------------------------------------
+# 3. API 검증 · 기상 위험 평가 · 검색 · 경로 · TTS 유틸 함수
+# ---------------------------------------------------------
+def _resolve_region_codes(origin: dict, dest: dict):
+    text = f"{origin.get('name', '')} {dest.get('name', '')}"
+    for key, codes in TAAS_SIDO_GUGUN.items():
+        if key in text:
+            return codes
+    return ("51", "51720")
 
 
-def get_api_key(secret_name: str, user_input: str) -> str:
-    """사용자가 직접 입력한 키를 우선 사용하고, 없으면 배포자 Secrets를 보조로 사용"""
-    typed = (user_input or "").strip()
-    if typed:
-        return typed
-    try:
-        if secret_name in st.secrets and st.secrets[secret_name]:
-            return str(st.secrets[secret_name]).strip()
-    except Exception:
-        pass
-    return ""
+def _extract_taas_items(payload: dict):
+    items = payload.get("items", {}).get("item", [])
+    if isinstance(items, dict):
+        return [items]
+    if isinstance(items, list):
+        return items
+    return []
 
 
-# ==============================================================================
-# [SECTION 2] 티맵(TMAP) 장소 검색(전국 POI) 및 자동차 길찾기
-# ==============================================================================
-def tmap_search_poi(keyword: str, app_key: str):
-    if not app_key:
-        if "시청" in keyword or "도착" in keyword:
-            return 37.3422, 127.9202, "원주시청 (샘플 좌표)"
-        return 37.3755, 127.8788, "만종역 (샘플 좌표)"
-
+def verify_tmap_key(app_key: str):
+    key = app_key.strip()
+    if len(key) < 10:
+        return False, "키 형식이 너무 짧습니다. TMAP AppKey를 다시 확인해 주세요."
     url = "https://apis.openapi.sk.com/tmap/pois"
-    headers = {"appKey": app_key}
+    headers = {"appKey": key, "Accept": "application/json"}
+    params = {"version": 1, "searchKeyword": "홍천군청", "count": 1}
+    try:
+        r = requests.get(url, headers=headers, params=params, timeout=7)
+        if r.status_code == 200:
+            return True, "인증 완료 (TMAP POI/경로 연결 성공)"
+        if r.status_code in (401, 403):
+            return False, f"인증 실패 (HTTP {r.status_code}): 키가 틀렸거나 API 사용 권한이 없습니다."
+        if r.status_code == 429:
+            return False, "호출 한도 초과 (HTTP 429): 일일 트래픽을 확인해 주세요."
+        return False, f"응답 오류 (HTTP {r.status_code}): 잠시 후 다시 시도해 주세요."
+    except requests.exceptions.Timeout:
+        return False, "연결 시간 초과(Timeout): 네트워크 상태를 확인해 주세요."
+    except Exception as e:
+        return False, f"네트워크 오류: {e}"
+
+
+def verify_kma_key(service_key: str):
+    key = service_key.strip()
+    if len(key) < 15:
+        return False, "키 형식이 너무 짧습니다. 공공데이터포털 ServiceKey를 확인해 주세요."
+    decoded_key = urllib.parse.unquote(key)
+    url = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+    now = datetime.now()
     params = {
-        "version": 1,
-        "searchKeyword": keyword,
-        "count": 1,
-        "reqCoordType": "WGS84GEO",
-        "resCoordType": "WGS84GEO",
+        "serviceKey": decoded_key,
+        "pageNo": 1,
+        "numOfRows": 1,
+        "dataType": "JSON",
+        "base_date": now.strftime("%Y%m%d"),
+        "base_time": f"{now.hour:02d}00",
+        "nx": 68,
+        "ny": 130,
     }
     try:
-        res = requests.get(url, headers=headers, params=params, timeout=6).json()
-        pois = res.get("searchPoiInfo", {}).get("pois", {}).get("poi", [])
-        if not pois:
-            return None, None, None
-        poi = pois[0]
-        lat = float(poi.get("frontLat") or poi.get("noorLat"))
-        lon = float(poi.get("frontLon") or poi.get("noorLon"))
-        return lat, lon, poi.get("name", keyword)
-    except Exception:
-        return None, None, None
+        r = requests.get(url, params=params, timeout=8)
+        if r.status_code == 200:
+            if "SERVICE_KEY_IS_NOT_REGISTERED_ERROR" in r.text:
+                return False, "등록되지 않은 ServiceKey입니다. (활용신청 상태 확인 필요)"
+            return True, "인증 완료 (기상청 초단기실황 연결 성공)"
+        if r.status_code in (401, 403):
+            return False, f"인증 실패 (HTTP {r.status_code}): 기상청 API 키 또는 활용신청 상태를 확인하세요."
+        return False, f"응답 오류 (HTTP {r.status_code})"
+    except Exception as e:
+        return False, f"연결 오류: {e}"
 
 
-def tmap_get_route(start_lat, start_lon, end_lat, end_lon, app_key: str):
-    if not app_key:
-        coords = [
-            (127.8788, 37.3755),
-            (127.8850, 37.3680),
-            (127.8950, 37.3600),
-            (127.9080, 37.3510),
-            (127.9202, 37.3422),
-        ]
-        return coords, 6400, 780
-
-    url = "https://apis.openapi.sk.com/tmap/routes?version=1"
-    headers = {"appKey": app_key, "Content-Type": "application/json"}
-    payload = {
-        "startX": str(start_lon),
-        "startY": str(start_lat),
-        "endX": str(end_lon),
-        "endY": str(end_lat),
-        "reqCoordType": "WGS84GEO",
-        "resCoordType": "WGS84GEO",
-        "searchOption": "0",
-    }
-    try:
-        res = requests.post(url, headers=headers, json=payload, timeout=8).json()
-        route_coords, total_dist, total_time = [], 0, 0
-        for feat in res.get("features", []):
-            props = feat.get("properties", {})
-            if "totalDistance" in props:
-                total_dist = props["totalDistance"]
-            if "totalTime" in props:
-                total_time = props["totalTime"]
-            geom = feat.get("geometry", {})
-            if geom.get("type") == "LineString":
-                for pt in geom.get("coordinates", []):
-                    route_coords.append((pt[0], pt[1]))
-        return route_coords, total_dist, total_time
-    except Exception:
-        return [], 0, 0
+def verify_taas_key(service_key: str):
+    key = service_key.strip()
+    if len(key) < 10:
+        return False, "TAAS 인증키 형식이 올바르지 않습니다."
+    decoded_key = urllib.parse.unquote(key)
+    for year in ("2025", "2024", "2023"):
+        params = {
+            "serviceKey": decoded_key,
+            "searchYearCd": year,
+            "siDo": "51",
+            "guGun": "51720",
+            "type": "json",
+            "numOfRows": 10,
+            "pageNo": 1,
+        }
+        try:
+            r = requests.get(TAAS_ENDPOINTS["일반다발"], params=params, timeout=8)
+            if r.status_code != 200:
+                continue
+            if "SERVICE_KEY_IS_NOT_REGISTERED_ERROR" in r.text:
+                return False, "등록되지 않은 ServiceKey입니다. 공공데이터포털 활용신청·승인 상태를 확인하세요."
+            data = r.json()
+            header = data.get("header", {})
+            if str(header.get("resultCode", "")) in ("00", "000", ""):
+                return True, f"인증 완료 (TAAS {year}년 기준 연결 성공)"
+        except Exception:
+            continue
+    return False, "TAAS 응답을 확인하지 못했습니다. 키·트래픽·시도/시군구 코드를 확인해 주세요."
 
 
-# ==============================================================================
-# [SECTION 3] 기상청 초단기실황 & 최근 3개년 사고 데이터(세부내용 + 수준별 색상)
-# ==============================================================================
-def latlon_to_grid(lat, lon):
-    re, grid = 6371.00877, 5.0
-    slat1, slat2 = math.radians(30.0), math.radians(60.0)
-    olon, olat = math.radians(126.0), math.radians(38.0)
-    xo, yo = 43.0, 136.0
-    re_g = re / grid
-    sn = math.log(math.cos(slat1) / math.cos(slat2)) / math.log(
-        math.tan(math.pi * 0.25 + slat2 * 0.5) / math.tan(math.pi * 0.25 + slat1 * 0.5)
-    )
-    sf = (math.pow(math.tan(math.pi * 0.25 + slat1 * 0.5), sn) * math.cos(slat1)) / sn
-    ro = re_g * sf / math.pow(math.tan(math.pi * 0.25 + olat * 0.5), sn)
-    ra = re_g * sf / math.pow(math.tan(math.pi * 0.25 + math.radians(lat) * 0.5), sn)
-    theta = math.radians(lon) - olon
-    if theta > math.pi:
-        theta -= 2.0 * math.pi
-    if theta < -math.pi:
-        theta += 2.0 * math.pi
-    theta *= sn
-    return (
-        int(math.floor(ra * math.sin(theta) + xo + 0.5)),
-        int(math.floor(ro - ra * math.cos(theta) + yo + 0.5)),
-    )
+def fetch_kma_weather_summary(service_key: str, demo_mode: bool = False):
+    """KMA 초단기실황 조회 (미인증/데모/오류 시 폴백 반환)"""
+    if demo_mode or not st.session_state.kma_ok or not service_key.strip():
+        return {
+            "source": "샘플 기상",
+            "pty": 1,
+            "temp": 3.5,
+            "wind": 4.2,
+            "label": "강수(가랑비) · 3.5℃ · 노면 젖음 및 미끄럼 위험",
+            "weight": 1.35,
+        }
 
-
-@st.cache_data(ttl=600)
-def fetch_kma_weather(lat, lon, service_key: str):
-    if not service_key:
-        return {"status": "눈날림(시뮬레이션)", "temp": -1.5, "rain": 1.2, "is_icy": True, "is_wet": True}
-
-    nx, ny = latlon_to_grid(lat, lon)
-    now = datetime.now() - timedelta(hours=1 if datetime.now().minute < 40 else 0)
+    decoded_key = urllib.parse.unquote(service_key.strip())
+    now = datetime.now()
+    url = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
     params = {
-        "serviceKey": unquote(service_key),
+        "serviceKey": decoded_key,
         "pageNo": 1,
         "numOfRows": 20,
         "dataType": "JSON",
         "base_date": now.strftime("%Y%m%d"),
-        "base_time": now.strftime("%H00"),
-        "nx": nx,
-        "ny": ny,
+        "base_time": f"{now.hour:02d}00",
+        "nx": 68,
+        "ny": 130,
     }
     try:
-        url = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
-        items = requests.get(url, params=params, timeout=6).json()["response"]["body"]["items"]["item"]
-        obs = {r["category"]: float(r["obsrValue"]) for r in items}
-        temp = obs.get("T1H", 0.0)
-        rain = obs.get("RN1", 0.0)
-        pty = int(obs.get("PTY", 0))
-        is_wet = pty in (1, 2, 4, 5, 6) or rain > 0
-        is_icy = (pty in (2, 3, 6, 7) and temp <= 2.0) or (is_wet and temp <= 0.5)
-        status_map = {0: "맑음/흐림", 1: "비", 2: "비/눈", 3: "눈", 5: "빗방울", 6: "빗방울눈날림", 7: "눈날림"}
-        return {"status": status_map.get(pty, "기타"), "temp": temp, "rain": rain, "is_icy": is_icy, "is_wet": is_wet}
+        r = requests.get(url, params=params, timeout=8)
+        items = r.json().get("response", {}).get("body", {}).get("items", {}).get("item", [])
+        obs = {it.get("category"): it.get("obsrValue") for it in items}
+        pty = int(float(obs.get("PTY", 0) or 0))
+        temp = float(obs.get("T1H", 0) or 0)
+        wind = float(obs.get("WSD", 0) or 0)
+
+        weight = 1.0
+        cond = "맑음/정상"
+        if pty in (2, 3, 6, 7) or temp <= 0:
+            weight = 1.6
+            cond = "적설·결빙 위험"
+        elif pty in (1, 5):
+            weight = 1.35
+            cond = "강수·노면 젖음"
+        elif wind >= 9.0:
+            weight = 1.25
+            cond = "강풍 주의"
+
+        return {
+            "source": "기상청 실황",
+            "pty": pty,
+            "temp": temp,
+            "wind": wind,
+            "label": f"{cond} · {temp:.1f}℃ · 풍속 {wind:.1f}m/s",
+            "weight": weight,
+        }
     except Exception:
-        return {"status": "조회실패(기본값)", "temp": 5.0, "rain": 0.0, "is_icy": False, "is_wet": False}
+        return {
+            "source": "기상 폴백",
+            "pty": 0,
+            "temp": 5.0,
+            "wind": 2.0,
+            "label": "기상 조회 실패 (기본 가중치 x1.00 적용)",
+            "weight": 1.0,
+        }
 
 
-def pick_col(row, candidates, default="-"):
-    for c in candidates:
-        if c in row and pd.notna(row[c]) and str(row[c]).strip() != "":
-            return str(row[c]).strip()
-    return default
-
-
-def classify_accident_level(row):
-    sev = str(row.get("severity", row.get("사고수준", "")))
-    acc_type = str(row.get("type", row.get("사고유형", "")))
-    if any(k in sev for k in ("사망", "상", "높음")):
-        return "상", "#d62728"
-    if any(k in sev for k in ("중상", "중", "보통")):
-        return "중", "#ff7f0e"
-    if any(k in sev for k in ("경상", "하", "낮음")):
-        return "하", "#f1c40f"
-
-    dth = float(row.get("dth_dnv_cnt", row.get("사망자수", 0)) or 0)
-    se = float(row.get("se_dnv_cnt", row.get("중상자수", 0)) or 0)
-    sl = float(row.get("sl_dnv_cnt", row.get("경상자수", 0)) or 0)
-    score = dth * 5 + se * 2 + sl
-    if dth >= 1 or score >= 5:
-        return "상", "#d62728"
-    if se >= 1 or "결빙" in acc_type or score >= 2:
-        return "중", "#ff7f0e"
-    return "하", "#f1c40f"
-
-
-def make_accident_detail_text(row) -> str:
-    name = pick_col(row, ["name", "지점명", "spot_nm", "발생지점"], "사고지점")
-    year = pick_col(row, ["year", "연도", "발생연도", "occrrnc_yr"], "")
-    acc_type = pick_col(row, ["type", "사고유형", "acc_ty_lclas_nm"], "유형 미상")
-    severity = pick_col(row, ["severity", "사고수준", "사고내용"], "")
-    violation = pick_col(row, ["violation", "법규위반", "violtn_cn"], "")
-    desc = pick_col(row, ["detail", "사고세부내용", "세부내용", "description"], "")
-
-    parts = [f"{name}({year})" if year else name, acc_type]
-    if severity:
-        parts.append(severity)
-    if violation:
-        parts.append(f"원인:{violation}")
-    if desc and desc != "-":
-        parts.append(desc)
-    return " · ".join(parts)
-
-
-def filter_recent_3_years(gdf, base_year: int):
-    if gdf.empty:
-        return gdf
-    year_col = next((c for c in ["year", "연도", "발생연도", "occrrnc_yr"] if c in gdf.columns), None)
-    if not year_col:
-        return gdf
-    df = gdf.copy()
-    df["_yr"] = pd.to_numeric(df[year_col], errors="coerce")
-    return df[df["_yr"].between(base_year - 2, base_year)].drop(columns=["_yr"])
-
-
-@st.cache_data(ttl=3600)
-def load_accident_gdf(file_name: str | None = None, file_bytes: bytes | None = None):
-    current_year = datetime.now().year
-    if file_bytes is not None and file_name:
-        lower = file_name.lower()
-        bio = io.BytesIO(file_bytes)
-        if lower.endswith((".geojson", ".json")):
-            gdf = gpd.read_file(bio)
+def apply_weather_risk(accidents: list, weather: dict):
+    """사고 심각도에 기상 가중치를 결합해 등급·버퍼 반경·색상을 산출"""
+    w = weather["weight"]
+    evaluated = []
+    for acc in accidents:
+        item = dict(acc)
+        base_score = 2.0 if acc["심각도"] == "중상" else 1.0
+        risk_score = round(base_score * w, 2)
+        item["기상가중점수"] = risk_score
+        item["버퍼반경_m"] = int(650 * min(max(w, 1.0), 1.7))
+        if risk_score >= 2.4:
+            item["평가등급"] = "최고위험"
+            item["색상"] = "#dc2626"
+            item["카드클래스"] = ""
+            item["태그클래스"] = "rg-tag-high"
+        elif risk_score >= 1.5:
+            item["평가등급"] = "주의상향"
+            item["색상"] = "#f59e0b"
+            item["카드클래스"] = " rg-accident-mid"
+            item["태그클래스"] = "rg-tag-mid"
         else:
-            df = pd.read_csv(bio)
-            lat_col = next((c for c in ["lat", "위도", "y", "la_crd"] if c in df.columns), None)
-            lon_col = next((c for c in ["lon", "경도", "x", "lo_crd"] if c in df.columns), None)
-            if not lat_col or not lon_col:
-                return gpd.GeoDataFrame(columns=["name", "year", "type", "level", "color", "detail_text", "geometry"], crs="EPSG:4326")
-            gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df[lon_col], df[lat_col]), crs="EPSG:4326")
-        if gdf.crs and gdf.crs.to_string() != "EPSG:4326":
-            gdf = gdf.to_crs("EPSG:4326")
-        elif not gdf.crs:
-            gdf = gdf.set_crs("EPSG:4326")
+            item["평가등급"] = "보통"
+            item["색상"] = "#38bdf8"
+            item["카드클래스"] = " rg-accident-low"
+            item["태그클래스"] = "rg-tag-w"
+        item["기상코멘트"] = f"{weather['label']} 반영 (가중치 x{w:.2f})"
+        evaluated.append(item)
+    return evaluated
+
+
+def fetch_taas_accidents(service_key: str, origin: dict, dest: dict, include_freezing: bool = True):
+    decoded_key = urllib.parse.unquote(service_key.strip())
+    sido, gugun = _resolve_region_codes(origin, dest)
+    converted = []
+
+    sources = [("일반다발", TAAS_ENDPOINTS["일반다발"], "다발지역")]
+    if include_freezing:
+        sources.append(("결빙다발", TAAS_ENDPOINTS["결빙다발"], "결빙/노면위험"))
+
+    for label, url, accident_type in sources:
+        for year in ("2025", "2024", "2023"):
+            params = {
+                "serviceKey": decoded_key,
+                "searchYearCd": year,
+                "siDo": sido,
+                "guGun": gugun,
+                "type": "json",
+                "numOfRows": 20,
+                "pageNo": 1,
+            }
+            try:
+                r = requests.get(url, params=params, timeout=8)
+                if r.status_code != 200:
+                    continue
+                items = _extract_taas_items(r.json())
+                if not items:
+                    continue
+                for row in items:
+                    lat = row.get("lat")
+                    lon = row.get("lot") or row.get("lon")
+                    if lat is None or lon is None:
+                        continue
+                    deaths = int(row.get("dth_dnv_cnt") or 0)
+                    serious = int(row.get("se_dnv_cnt") or 0)
+                    minor = int(row.get("sl_dnv_cnt") or 0)
+                    total = int(row.get("occrrnc_cnt") or (deaths + serious + minor) or 1)
+                    severity = "중상" if (deaths > 0 or serious > 0) else "경상"
+                    spot_name = row.get("spot_nm") or f"{label} 지점"
+                    converted.append({
+                        "지점": spot_name,
+                        "연도": str(row.get("search_yr") or year),
+                        "유형": f"{accident_type} ({row.get('sido_sgg_nm', '')})".strip(),
+                        "심각도": severity,
+                        "건수": total,
+                        "위반법규": "TAAS 다발지역 집계 (법규 상세 미제공)",
+                        "세부내용": f"발생 {total}건 · 사망 {deaths} · 중상 {serious} · 경상 {minor}",
+                        "lat": float(lat),
+                        "lon": float(lon),
+                    })
+                break
+            except Exception:
+                continue
+
+    return converted
+
+
+def get_active_accidents():
+    if not st.session_state.demo_mode and st.session_state.taas_ok and st.session_state.taas_key:
+        live = fetch_taas_accidents(
+            st.session_state.taas_key,
+            st.session_state.origin,
+            st.session_state.dest,
+            include_freezing=True,
+        )
+        if live:
+            return live, "TAAS 실데이터"
+    return SAMPLE_ACCIDENTS, "샘플 데이터(폴백)"
+
+
+def search_poi(keyword: str, app_key: str):
+    kw = keyword.strip()
+    if not kw:
+        return []
+    if st.session_state.tmap_ok and app_key:
+        url = "https://apis.openapi.sk.com/tmap/pois"
+        headers = {"appKey": app_key, "Accept": "application/json"}
+        params = {"version": 1, "searchKeyword": kw, "count": 5}
+        try:
+            r = requests.get(url, headers=headers, params=params, timeout=7)
+            if r.status_code == 200:
+                pois = r.json().get("searchPoiInfo", {}).get("pois", {}).get("poi", [])
+                results = []
+                for p in pois:
+                    addr = f"{p.get('upperAddrName','')} {p.get('middleAddrName','')} {p.get('lowerAddrName','')}".strip()
+                    results.append({
+                        "name": p.get("name", kw),
+                        "addr": addr,
+                        "lat": float(p.get("noorLat")),
+                        "lon": float(p.get("noorLon")),
+                    })
+                if results:
+                    return results
+        except Exception:
+            pass
+
+    fallback = [
+        {"name": "홍천군청", "addr": "강원 홍천군 홍천읍 석화로 93", "lat": 37.6970, "lon": 127.8887},
+        {"name": "춘천시청", "addr": "강원 춘천시 시청길 11", "lat": 37.8813, "lon": 127.7298},
+        {"name": "춘천역 경춘선", "addr": "강원 춘천시 근화동", "lat": 37.8851, "lon": 127.7172},
+        {"name": "원주시청", "addr": "강원 원주시 시청로 1", "lat": 37.3422, "lon": 127.9202},
+        {"name": "홍천터미널", "addr": "강원 홍천군 홍천읍 홍천로 307", "lat": 37.6914, "lon": 127.8832},
+    ]
+    matched = [f for f in fallback if kw in f["name"] or kw in f["addr"]]
+    return matched if matched else fallback[:3]
+
+
+def fetch_route_coords(origin, dest, app_key: str):
+    if st.session_state.tmap_ok and app_key:
+        url = "https://apis.openapi.sk.com/tmap/routes?version=1"
+        headers = {"appKey": app_key, "Content-Type": "application/json"}
+        payload = {
+            "startX": origin["lon"],
+            "startY": origin["lat"],
+            "endX": dest["lon"],
+            "endY": dest["lat"],
+            "reqCoordType": "WGS84GEO",
+            "resCoordType": "WGS84GEO",
+            "searchOption": "0" if st.session_state.route_mode == "최단 시간 경로" else "2",
+        }
+        try:
+            r = requests.post(url, headers=headers, json=payload, timeout=8)
+            if r.status_code == 200:
+                coords = []
+                for feat in r.json().get("features", []):
+                    geom = feat.get("geometry", {})
+                    if geom.get("type") == "LineString":
+                        for lon, lat in geom.get("coordinates", []):
+                            coords.append([lat, lon])
+                if coords:
+                    return coords
+        except Exception:
+            pass
+
+    steps = 20
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        lat = origin["lat"] + (dest["lat"] - origin["lat"]) * t + 0.008 * math.sin(math.pi * t)
+        lon = origin["lon"] + (dest["lon"] - origin["lon"]) * t
+        pts.append([lat, lon])
+    return pts
+
+
+def make_tts_bytes(text: str):
+    fp = io.BytesIO()
+    tts = gTTS(text=text, lang="ko")
+    tts.write_to_fp(fp)
+    fp.seek(0)
+    return fp.read()
+
+
+# ---------------------------------------------------------
+# 4. 공통 헤더 & 단계 진행 바
+# ---------------------------------------------------------
+st.markdown("""
+<div class="rg-header">
+    <h2 style="margin:0;">🛡️ RouteGuard</h2>
+    <span class="rg-badge">PWA</span>
+</div>
+""", unsafe_allow_html=True)
+
+steps_labels = ["1. TMAP Key", "2. KMA·TAAS", "3. Route Setup", "4. Briefing"]
+bar_html = '<div class="rg-step-bar">'
+for idx, label in enumerate(steps_labels, start=1):
+    if idx < st.session_state.step:
+        cls = "rg-step-done"
+        label = f"✓ {label}"
+    elif idx == st.session_state.step:
+        cls = "rg-step-active"
     else:
-        sample = pd.DataFrame([
-            {
-                "name": "만종교차로",
-                "year": current_year,
-                "type": "결빙",
-                "severity": "사망",
-                "violation": "안전운전불이행",
-                "detail": "야간 노면 결빙 구간에서 차로 이탈 후 추돌",
-                "lat": 37.3710,
-                "lon": 127.8840,
-            },
-            {
-                "name": "무실삼거리",
-                "year": current_year - 1,
-                "type": "일반",
-                "severity": "중상",
-                "violation": "신호위반",
-                "detail": "황색신호 무리한 진입으로 좌회전 차량과 측면 충돌",
-                "lat": 37.3560,
-                "lon": 127.8990,
-            },
-            {
-                "name": "원주시청앞",
-                "year": current_year - 2,
-                "type": "일반",
-                "severity": "경상",
-                "violation": "안전거리미확보",
-                "detail": "출퇴근 정체 구간 급정거로 후미 추돌",
-                "lat": 37.3455,
-                "lon": 127.9160,
-            },
-            {
-                "name": "4년전제외지점",
-                "year": current_year - 4,
-                "type": "결빙",
-                "severity": "사망",
-                "violation": "과속",
-                "detail": "최근 3개년 제외 대상 샘플",
-                "lat": 37.3620,
-                "lon": 127.8920,
-            },
-        ])
-        gdf = gpd.GeoDataFrame(sample, geometry=gpd.points_from_xy(sample["lon"], sample["lat"]), crs="EPSG:4326")
-
-    gdf = filter_recent_3_years(gdf, current_year)
-    if not gdf.empty:
-        levels = gdf.apply(classify_accident_level, axis=1)
-        gdf["level"] = [lv[0] for lv in levels]
-        gdf["color"] = [lv[1] for lv in levels]
-        gdf["detail_text"] = gdf.apply(make_accident_detail_text, axis=1)
-    return gdf
+        cls = ""
+    bar_html += f'<span class="{cls}">{label}</span>'
+bar_html += "</div>"
+st.markdown(bar_html, unsafe_allow_html=True)
 
 
-# ==============================================================================
-# [SECTION 4] 공간 연산 (경로 버퍼 + 사고 공간 조인)
-# ==============================================================================
-def match_accidents_along_route(route_coords, accident_gdf, buffer_meters=150):
-    if len(route_coords) < 2 or accident_gdf.empty:
-        return gpd.GeoDataFrame(columns=accident_gdf.columns, crs="EPSG:4326")
-    route_proj = gpd.GeoSeries([LineString(route_coords)], crs="EPSG:4326").to_crs("EPSG:5179")
-    buffer_gdf = gpd.GeoDataFrame(geometry=route_proj.buffer(buffer_meters), crs="EPSG:5179")
-    matched = gpd.sjoin(accident_gdf.to_crs("EPSG:5179"), buffer_gdf, how="inner", predicate="intersects")
-    matched = matched.drop(columns=["index_right"], errors="ignore")
-    matched = matched[~matched.index.duplicated(keep="first")]
-    return matched.to_crs("EPSG:4326")
+# ---------------------------------------------------------
+# STEP 1: TMAP AppKey 인증
+# ---------------------------------------------------------
+if st.session_state.step == 1:
+    st.markdown("### Verify TMAP API Key")
+    st.caption("실시간 경로 탐색 및 출발·목적지 POI 검색을 위해 TMAP AppKey를 먼저 인증합니다.")
 
+    st.markdown('<div class="rg-card">', unsafe_allow_html=True)
+    col_title, col_info = st.columns([4, 1])
+    with col_title:
+        st.markdown("**TMAP AppKey Verification**")
+    with col_info:
+        with st.popover("ℹ️ 설명"):
+            st.write("입력하신 API 키는 서버나 코드에 저장되지 않으며, 현재 브라우저 세션 내에서만 안전하게 사용됩니다.")
 
-# ==============================================================================
-# [SECTION 5] 주의사항 및 TTS 생성 (사고 세부내용 중심)
-# ==============================================================================
-def build_safety_briefing(weather, matched_gdf, duration_sec):
-    hour = datetime.now().hour
-    is_night = hour >= 21 or hour < 6
-
-    warnings = []
-    if weather["is_icy"]:
-        warnings.append("결빙·블랙아이스 위험이 높습니다. 감속 및 차간거리 2배를 확보하세요.")
-    elif weather["is_wet"]:
-        warnings.append("노면 젖음 상태입니다. 제동거리 증가에 주의하세요.")
-    if is_night:
-        warnings.append("야간 시간대입니다. 전조등과 보행자 시야를 확인하세요.")
-
-    if not matched_gdf.empty:
-        warnings.append(f"최근 3개년 기준 경로 매칭 사고지점은 총 {len(matched_gdf)}곳입니다.")
-        for _, row in matched_gdf.iterrows():
-            warnings.append(f"사고 주의 — {row.get('detail_text', make_accident_detail_text(row))}")
-    else:
-        warnings.append("특이 위험 구간이 적습니다. 제한속도를 준수하며 운행하세요.")
-
-    eta_min = max(1, round(duration_sec / 60))
-    script = (
-        f"안전경로 브리핑입니다. 예상 소요시간은 약 {eta_min}분, "
-        f"기온은 {weather['temp']}도, 날씨는 {weather['status']}입니다. " + " ".join(warnings)
+    tmap_input = st.text_input(
+        "TMAP AppKey",
+        value=st.session_state.tmap_key,
+        type="password",
+        placeholder="TMAP AppKey를 입력하세요",
     )
-    return warnings, script
+    st.session_state.tmap_key = tmap_input
+
+    if st.session_state.tmap_ok:
+        st.markdown('<div class="rg-status-ok">✅ 인증 완료 (Connected)</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="rg-status-warn">⚠️ 연결 확인 필요 (Unverified — Ready to test)</div>', unsafe_allow_html=True)
+
+    if st.button("🔑 Verify Key (연결 테스트)", type="primary", use_container_width=True):
+        with st.spinner("TMAP API 키 확인 중..."):
+            ok, msg = verify_tmap_key(tmap_input)
+            st.session_state.tmap_ok = ok
+            if ok:
+                st.success(msg)
+                st.rerun()
+            else:
+                st.error(msg)
+    st.markdown("[TMAP Open API 포털에서 키 발급받기 ↗](https://openapi.sk.com/)")
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.divider()
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("⚡ 샘플 체험 모드로 시작", use_container_width=True):
+            st.session_state.demo_mode = True
+            st.session_state.step = 3
+            st.rerun()
+    with c2:
+        if st.button("Continue to Step 2 →", disabled=not st.session_state.tmap_ok, use_container_width=True):
+            st.session_state.demo_mode = False
+            st.session_state.step = 2
+            st.rerun()
 
 
-def text_to_mp3_bytes(text: str) -> bytes | None:
-    try:
-        buf = io.BytesIO()
-        gTTS(text=text, lang="ko").write_to_fp(buf)
-        buf.seek(0)
-        return buf.read()
-    except Exception:
-        return None
+# ---------------------------------------------------------
+# STEP 2: KMA (기상청) & TAAS (도로교통공단) 인증
+# ---------------------------------------------------------
+elif st.session_state.step == 2:
+    st.markdown("### Verify Weather & Accident APIs")
+    st.caption("기상 특보·실황(KMA) 및 최근 3개년 교통사고 정보(TAAS)를 연결합니다.")
+
+    st.markdown('<div class="rg-card">', unsafe_allow_html=True)
+    ck1, ck2 = st.columns([4, 1])
+    with ck1:
+        st.markdown("**기상청 특보·단기예보 (KMA Key)**")
+    with ck2:
+        with st.popover("ℹ️ 설명"):
+            st.write("공공데이터포털의 일반 인증키(Encoding 또는 Decoding)를 입력하세요. 실시간 강수·적설·결빙 가중치 평가에 반영됩니다.")
+    kma_input = st.text_input("ServiceKey (KMA)", value=st.session_state.kma_key, type="password")
+    st.session_state.kma_key = kma_input
+    if st.session_state.kma_ok:
+        st.markdown('<div class="rg-status-ok">✅ 인증 완료 (Connected)</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="rg-status-warn">⚠️ 미인증 (건너뛰기 시 샘플 기상 가중치 적용)</div>', unsafe_allow_html=True)
+    if st.button("Verify KMA Key", use_container_width=True):
+        with st.spinner("기상청 API 키 확인 중..."):
+            ok, msg = verify_kma_key(kma_input)
+            st.session_state.kma_ok = ok
+            st.success(msg) if ok else st.error(msg)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="rg-card">', unsafe_allow_html=True)
+    ct1, ct2 = st.columns([4, 1])
+    with ct1:
+        st.markdown("**도로교통공단 교통사고분석 (TAAS Key)**")
+    with ct2:
+        with st.popover("ℹ️ 발급안내"):
+            st.write(
+                "1. 공공데이터포털(data.go.kr) 로그인\n"
+                "2. TAAS 다발지역 API 활용신청\n"
+                "3. 발급된 ServiceKey 입력\n"
+                "※ 미인증 시 내장 샘플 사고 데이터로 진행됩니다."
+            )
+    taas_input = st.text_input("TAAS 인증키 (ServiceKey)", value=st.session_state.taas_key, type="password")
+    st.session_state.taas_key = taas_input
+    if st.session_state.taas_ok:
+        st.markdown('<div class="rg-status-ok">✅ 인증 완료 (Connected)</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="rg-status-warn">⚠️ 미인증 (건너뛰기 시 샘플 사고 데이터 사용)</div>', unsafe_allow_html=True)
+    if st.button("Verify TAAS Key", use_container_width=True):
+        with st.spinner("TAAS API 키 확인 중..."):
+            ok, msg = verify_taas_key(taas_input)
+            st.session_state.taas_ok = ok
+            st.success(msg) if ok else st.error(msg)
+    st.markdown("[공공데이터포털 TAAS 활용신청 안내 ↗](https://www.data.go.kr/)")
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("← Step 1", use_container_width=True):
+            st.session_state.step = 1
+            st.rerun()
+    with c2:
+        if st.button("Continue to Step 3 →", type="primary", use_container_width=True):
+            st.session_state.step = 3
+            st.rerun()
 
 
-# ==============================================================================
-# [SECTION 6] UI (초보자 안내 + API 키 직접 입력 + 작은 설명 버튼 + 세부 사고 표)
-# ==============================================================================
-st.info(
-    "처음 오셨나요? 키 없이도 바로 체험 가능해요. "
-    "출발지·목적지를 두고 **경로 안전 브리핑 생성**을 누르면 샘플 경로·사고 세부내용·지도·음성을 확인합니다."
-)
+# ---------------------------------------------------------
+# STEP 3: 경로 설정 (검색 + 후보 선택 + GPS + 핀 찍기)
+# ---------------------------------------------------------
+elif st.session_state.step == 3:
+    st.markdown("### Set Your Route")
+    st.caption("출발지·목적지를 검색해 후보에서 선택하거나, 지도를 탭해 직접 핀을 찍을 수 있습니다.")
 
-title_col, help_col = st.columns([0.84, 0.16], vertical_alignment="center")
-with title_col:
-    st.markdown("#### 🔑 API 키 직접 입력")
-with help_col:
-    with st.popover("ℹ️ 설명"):
-        st.markdown(
-            """
-            **API 키란?**  
-            내 앱이 티맵·기상청 서버에 *"등록된 사용자예요"*라고 증명하는 출입증입니다. 입력값은 **현재 세션 조회에만 쓰이며 저장되지 않습니다.**
+    with st.form("route_search_form"):
+        o_kw = st.text_input("출발지 검색 (Origin)", value=st.session_state.origin["name"])
+        d_kw = st.text_input("목적지 검색 (Destination)", value=st.session_state.dest["name"])
+        submitted = st.form_submit_button("🔍 위치 후보 검색", use_container_width=True)
+        if submitted:
+            st.session_state.origin_candidates = search_poi(o_kw, st.session_state.tmap_key)
+            st.session_state.dest_candidates = search_poi(d_kw, st.session_state.tmap_key)
 
-            **1. 티맵(TMAP) AppKey 확인 위치**
-            - `openapi.sk.com` 로그인 → 우측 상단 **대시보드**
-            - 좌측 **앱** → 해당 앱 클릭(없으면 **앱 만들기** 후 POI/길찾기 상품 추가)
-            - 앱 상세의 **앱키(appKey)** 탭에서 복사
-            - 비워두면 **샘플 경로 체험 모드**
-
-            **2. 기상청 ServiceKey 확인 위치**
-            - `data.go.kr` 로그인 → **기상청_단기예보 조회서비스** 활용신청
-            - **마이페이지** → 신청 서비스 선택 → 인증키 확인
-            - 호출 오류가 나면 인코딩/디코딩 키를 바꿔서 시도
-            - 비워두면 **날씨 시뮬레이션 모드**
-
-            **주의:** 공용 PC나 타인 기기에서는 사용 후 새로고침하거나 탭을 닫아 주세요.
-            """
+    col_gps, col_pin = st.columns(2)
+    with col_gps:
+        if st.button("📍 현위치(GPS) 출발지 설정", use_container_width=True):
+            try:
+                from streamlit_js_eval import get_geolocation
+                loc = get_geolocation()
+                if loc and "coords" in loc:
+                    st.session_state.origin = {
+                        "name": "현위치 (GPS)",
+                        "lat": loc["coords"]["latitude"],
+                        "lon": loc["coords"]["longitude"],
+                    }
+                    st.success("현위치 좌표가 출발지로 설정되었습니다.")
+                else:
+                    st.info("브라우저 위치 권한을 허용한 뒤 다시 눌러 주세요.")
+            except ImportError:
+                st.info("실제 GPS 연동은 `pip install streamlit-js-eval` 후 활성화됩니다.")
+    with col_pin:
+        st.session_state.pin_target = st.radio(
+            "지도 클릭 시 지정 대상",
+            ["출발지", "목적지"],
+            horizontal=True,
+            label_visibility="collapsed",
         )
 
-c1, c2 = st.columns(2)
-tmap_in = c1.text_input("티맵(TMAP) AppKey", type="password", placeholder="비워두면 샘플 경로 모드")
-kma_in = c2.text_input("기상청 ServiceKey", type="password", placeholder="비워두면 날씨 시뮬레이션 모드")
+    if st.session_state.origin_candidates:
+        o_choice = st.selectbox(
+            "출발지 후보 선택",
+            options=range(len(st.session_state.origin_candidates)),
+            format_func=lambda i: f"{st.session_state.origin_candidates[i]['name']} ({st.session_state.origin_candidates[i]['addr']})",
+        )
+        st.session_state.origin = st.session_state.origin_candidates[o_choice]
 
-tmap_key = get_api_key("TMAP_APP_KEY", tmap_in)
-kma_key = get_api_key("KMA_SERVICE_KEY", kma_in)
+    if st.session_state.dest_candidates:
+        d_choice = st.selectbox(
+            "목적지 후보 선택",
+            options=range(len(st.session_state.dest_candidates)),
+            format_func=lambda i: f"{st.session_state.dest_candidates[i]['name']} ({st.session_state.dest_candidates[i]['addr']})",
+        )
+        st.session_state.dest = st.session_state.dest_candidates[d_choice]
 
-s1, s2 = st.columns(2)
-s1.caption("🟢 티맵: 실시간 전국 검색" if tmap_key else "🟡 티맵: 샘플 경로 체험")
-s2.caption("🟢 기상청: 실시간 날씨" if kma_key else "🟡 기상청: 날씨 시뮬레이션")
+    center_lat = (st.session_state.origin["lat"] + st.session_state.dest["lat"]) / 2
+    center_lon = (st.session_state.origin["lon"] + st.session_state.dest["lon"]) / 2
+    m = folium.Map(location=[center_lat, center_lon], zoom_start=11, tiles="CartoDB dark_matter")
+    folium.Marker(
+        [st.session_state.origin["lat"], st.session_state.origin["lon"]],
+        tooltip=f"출발: {st.session_state.origin['name']}",
+        icon=folium.Icon(color="green", icon="play"),
+    ).add_to(m)
+    folium.Marker(
+        [st.session_state.dest["lat"], st.session_state.dest["lon"]],
+        tooltip=f"도착: {st.session_state.dest['name']}",
+        icon=folium.Icon(color="red", icon="flag"),
+    ).add_to(m)
 
-buffer_m = st.slider("경로 매칭 버퍼 반경 (m)", 50, 500, 150, step=25)
-acc_file = st.file_uploader("사고 데이터 파일 (선택: CSV, GeoJSON)", type=["csv", "geojson", "json"])
+    map_data = st_folium(m, height=300, use_container_width=True)
+    if map_data and map_data.get("last_clicked"):
+        clat = round(map_data["last_clicked"]["lat"], 5)
+        clon = round(map_data["last_clicked"]["lng"], 5)
+        if st.session_state.pin_target == "출발지":
+            st.session_state.origin = {"name": f"핀 지정 ({clat}, {clon})", "lat": clat, "lon": clon}
+        else:
+            st.session_state.dest = {"name": f"핀 지정 ({clat}, {clon})", "lat": clat, "lon": clon}
+        st.toast(f"{st.session_state.pin_target} 좌표가 핀으로 업데이트되었습니다!")
 
-col_s, col_e = st.columns(2)
-start_kw = col_s.text_input("출발지", value="만종역")
-end_kw = col_e.text_input("목적지", value="원주시청")
+    st.session_state.route_mode = st.radio(
+        "경로 탐색 옵션",
+        ["안전 우선 경로", "최단 시간 경로"],
+        horizontal=True,
+    )
 
-if st.button("경로 안전 브리핑 생성", type="primary"):
-    s_lat, s_lon, s_name = tmap_search_poi(start_kw, tmap_key)
-    e_lat, e_lon, e_name = tmap_search_poi(end_kw, tmap_key)
-    if s_lat is None or e_lat is None:
-        st.error("장소 검색에 실패했습니다. TMAP AppKey 또는 검색어를 확인해 주세요.")
-        st.stop()
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("← 이전 단계", use_container_width=True):
+            st.session_state.step = 1 if st.session_state.demo_mode else 2
+            st.rerun()
+    with c2:
+        if st.button("🛡️ 브리핑 생성 (Generate Briefing)", type="primary", use_container_width=True):
+            st.session_state.step = 4
+            st.rerun()
 
-    route_coords, dist_m, dur_sec = tmap_get_route(s_lat, s_lon, e_lat, e_lon, tmap_key)
-    if not route_coords:
-        st.error("경로 조회에 실패했습니다.")
-        st.stop()
 
-    mid_lon, mid_lat = route_coords[len(route_coords) // 2]
-    weather = fetch_kma_weather(mid_lat, mid_lon, kma_key)
-    file_name = acc_file.name if acc_file is not None else None
-    file_bytes = acc_file.getvalue() if acc_file is not None else None
-    acc_gdf = load_accident_gdf(file_name, file_bytes)
-    matched = match_accidents_along_route(route_coords, acc_gdf, buffer_meters=buffer_m)
-    warnings, tts_script = build_safety_briefing(weather, matched, dur_sec)
+# ---------------------------------------------------------
+# STEP 4: 기상 가중 안전경로 브리핑 & 버퍼/범례 & TTS
+# ---------------------------------------------------------
+elif st.session_state.step == 4:
+    st.markdown("### Safety Briefing")
+    accidents_raw, data_source_label = get_active_accidents()
+    weather = fetch_kma_weather_summary(st.session_state.kma_key, st.session_state.demo_mode)
+    accidents = apply_weather_risk(accidents_raw, weather)
 
-    st.session_state["result"] = {
-        "s_name": s_name,
-        "e_name": e_name,
-        "route_coords": route_coords,
-        "mid_lat": mid_lat,
-        "mid_lon": mid_lon,
-        "dist_m": dist_m,
-        "dur_sec": dur_sec,
-        "weather": weather,
-        "matched": matched,
-        "warnings": warnings,
-        "mp3": text_to_mp3_bytes(tts_script),
-    }
+    # 상단 기상 실황 배너
+    st.markdown(f"""
+    <div class="rg-weather-banner">
+        <div>
+            <b>🌧️ {weather['source']}:</b> {weather['label']}<br>
+            <span style="color:#7dd3fc;">(기상 가중치 x{weather['weight']:.2f} 적용)</span>
+        </div>
+        <span class="rg-weather-pill">기상 가중 반영</span>
+    </div>
+    """, unsafe_allow_html=True)
 
-res = st.session_state.get("result")
-if res:
-    matched = res["matched"]
-    weather = res["weather"]
-    cy = datetime.now().year
+    st.caption(
+        f"출발: **{st.session_state.origin['name']}** → 도착: **{st.session_state.dest['name']}** "
+        f"| `{data_source_label}` + `{weather['source']}`"
+    )
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("거리", f"{res['dist_m'] / 1000:.1f} km")
-    m2.metric("예상시간", f"{max(1, round(res['dur_sec'] / 60))} 분")
-    m3.metric("기온 / 날씨", f"{weather['temp']}°C · {weather['status']}")
-    m4.metric("매칭 사고지점", f"{len(matched)} 곳")
+    route_pts = fetch_route_coords(st.session_state.origin, st.session_state.dest, st.session_state.tmap_key)
+    mid_lat = (st.session_state.origin["lat"] + st.session_state.dest["lat"]) / 2
+    mid_lon = (st.session_state.origin["lon"] + st.session_state.dest["lon"]) / 2
 
-    st.subheader("⚠️ 안전 브리핑")
-    for w in res["warnings"]:
-        st.warning(w)
-    if res["mp3"]:
-        st.audio(res["mp3"], format="audio/mp3")
-    else:
-        st.caption("음성 브리핑 생성에 실패했습니다. (네트워크 상태 확인 필요)")
+    m = folium.Map(location=[mid_lat, mid_lon], zoom_start=11, tiles="CartoDB dark_matter")
+    folium.PolyLine(route_pts, color="#38bdf8", weight=5, opacity=0.9, tooltip="안전경로").add_to(m)
 
-    if not matched.empty:
-        st.caption(f"반영 기간: 최근 3개년 ({cy-2}~{cy}) | 경로 주변 사고 세부내용")
-        detail_rows = []
-        for _, row in matched.iterrows():
-            detail_rows.append({
-                "지점": pick_col(row, ["name", "지점명", "spot_nm", "발생지점"], "사고지점"),
-                "연도": pick_col(row, ["year", "연도", "발생연도", "occrrnc_yr"], "-"),
-                "유형": pick_col(row, ["type", "사고유형", "acc_ty_lclas_nm"], "-"),
-                "심각도": pick_col(row, ["severity", "사고수준", "사고내용"], row.get("level", "-")),
-                "위반법규": pick_col(row, ["violation", "법규위반", "violtn_cn"], "-"),
-                "세부내용": pick_col(row, ["detail", "사고세부내용", "세부내용", "description"], "-"),
-            })
-        st.dataframe(pd.DataFrame(detail_rows), use_container_width=True, hide_index=True)
+    folium.Marker(
+        [st.session_state.origin["lat"], st.session_state.origin["lon"]],
+        tooltip=f"출발: {st.session_state.origin['name']}",
+        icon=folium.Icon(color="green", icon="play"),
+    ).add_to(m)
+    folium.Marker(
+        [st.session_state.dest["lat"], st.session_state.dest["lon"]],
+        tooltip=f"도착: {st.session_state.dest['name']}",
+        icon=folium.Icon(color="blue", icon="flag"),
+    ).add_to(m)
 
-    latlon_route = [(lat, lon) for lon, lat in res["route_coords"]]
-    fmap = folium.Map(location=[res["mid_lat"], res["mid_lon"]], zoom_start=13)
-    folium.PolyLine(latlon_route, color="#1f77b4", weight=5, opacity=0.85).add_to(fmap)
-    folium.Marker(latlon_route[0], tooltip=f"출발: {res['s_name']}", icon=folium.Icon(color="green")).add_to(fmap)
-    folium.Marker(latlon_route[-1], tooltip=f"도착: {res['e_name']}", icon=folium.Icon(color="blue")).add_to(fmap)
-
-    for _, row in matched.iterrows():
-        geom = row.geometry
-        if geom is None or geom.is_empty:
-            continue
-        color = row.get("color", "#ff7f0e")
-        level = row.get("level", "중")
-        detail_text = row.get("detail_text", make_accident_detail_text(row))
-        folium.CircleMarker(
-            location=[geom.y, geom.x],
-            radius=9 if level == "상" else 7,
-            color=color,
+    for acc in accidents:
+        popup_html = (
+            f"<b>{acc['지점']}</b> ({acc['연도']})<br>"
+            f"등급: <b>{acc['평가등급']}</b> (가중점수 {acc['기상가중점수']})<br>"
+            f"유형: {acc['유형']}<br>"
+            f"심각도: {acc['심각도']} ({acc['건수']}건)<br>"
+            f"위반: {acc['위반법규']}<br>"
+            f"기상: {acc['기상코멘트']}<br>"
+            f"세부: {acc['세부내용']}"
+        )
+        folium.Circle(
+            location=[acc["lat"], acc["lon"]],
+            radius=acc["버퍼반경_m"],
+            color=acc["색상"],
             fill=True,
-            fill_color=color,
-            fill_opacity=0.85,
-            tooltip=detail_text,
-            popup=folium.Popup(detail_text, max_width=280),
-        ).add_to(fmap)
+            fill_opacity=0.25,
+            tooltip=f"⚠️ {acc['지점']} ({acc['평가등급']} · x{weather['weight']:.2f})",
+            popup=folium.Popup(popup_html, max_width=270),
+        ).add_to(m)
 
-    st_folium(fmap, width="100%", height=460)
+    st_folium(m, height=340, use_container_width=True)
+    st.markdown("""
+    <div class="rg-legend">
+        <span><span style="color:#dc2626;">●</span> 최고위험(기상가중)</span>
+        <span><span style="color:#f59e0b;">●</span> 주의상향</span>
+        <span><span style="color:#38bdf8;">━</span> 추천 안전경로</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    high_cnt = sum(1 for a in accidents if a["평가등급"] == "최고위험")
+    mid_cnt = sum(1 for a in accidents if a["평가등급"] == "주의상향")
+    total_cases = sum(int(a.get("건수", 1)) for a in accidents)
+
+    st.markdown("#### 🔊 안전 브리핑 음성 안내")
+    first_acc = accidents[0]
+    tts_text = (
+        f"출발지 {st.session_state.origin['name']}에서 목적지 {st.session_state.dest['name']}까지 "
+        f"현재 기상 조건은 {weather['label']}이며, 가중치 {weather['weight']:.2f}배가 반영되었습니다. "
+        f"최고위험 {high_cnt}개소, 주의상향 {mid_cnt}개소를 포함해 총 {len(accidents)}개 위험 구간이 감지되었습니다. "
+        f"첫 번째 주의 지점은 {first_acc['지점']}로, {first_acc['세부내용']}입니다. "
+        f"제동거리를 넉넉히 확보하고 서행 운전하시기 바랍니다."
+    )
+    if st.button("▶️ 음성 브리핑 생성 및 재생", use_container_width=True):
+        with st.spinner("음성 생성 중..."):
+            audio_bytes = make_tts_bytes(tts_text)
+            st.audio(audio_bytes, format="audio/mp3")
+
+    st.markdown(f"""
+    <div class="rg-summary-bar">
+        ⚠️ 기상 가중 위험 평가: 최고위험 {high_cnt}개소, 주의상향 {mid_cnt}개소 감지 (최근 3년 {total_cases}건)
+    </div>
+    """, unsafe_allow_html=True)
+
+    for acc in accidents:
+        st.markdown(f"""
+        <div class="rg-accident-card{acc['카드클래스']}">
+            <b>📍 {acc['지점']} ({acc['연도']} · {acc['건수']}건)</b><br>
+            <span class="rg-tag {acc['태그클래스']}">● {acc['평가등급']}</span>
+            <span class="rg-tag rg-tag-w">기상 가중 x{weather['weight']:.2f}</span><br>
+            유형: {acc['유형']} | 심각도: {acc['심각도']}<br>
+            위반법규: {acc['위반법규']}<br>
+            기상 분석: {acc['기상코멘트']}<br>
+            세부내용: {acc['세부내용']}
+        </div>
+        """, unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("🔄 경로 재탐색 (Re-route)", use_container_width=True):
+            st.session_state.step = 3
+            st.rerun()
+    with c2:
+        if st.button("🔑 API 키 재설정", use_container_width=True):
+            st.session_state.step = 1
+            st.rerun()
