@@ -1,8 +1,6 @@
-﻿streamlit
-requests
-pandas
-geopandas
-shapely
+streamlit
 folium
 streamlit-folium
 gTTS
+requests
+streamlit-js-eval
